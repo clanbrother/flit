@@ -1,0 +1,288 @@
+package com.flit.share
+
+import android.app.Application
+import android.net.Network
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CompletableFuture
+import kotlin.concurrent.thread
+
+enum class Screen { HOME, PICK, CONNECT, RECEIVE, TRANSFER, DONE }
+
+class Request(val sender: String, val summary: String, val answer: CompletableFuture<Boolean>)
+
+class FlitModel(app: Application) : AndroidViewModel(app) {
+    var screen by mutableStateOf(Screen.HOME)
+    var apps by mutableStateOf(listOf<Pick>())
+    val files = mutableStateListOf<Pick>()
+    val selected = mutableStateListOf<String>()
+    var ticket by mutableStateOf<Ticket?>(null)
+    var code by mutableStateOf("")
+    var bluetoothReady by mutableStateOf(false)
+    var status by mutableStateOf("")
+    var error by mutableStateOf<String?>(null)
+    var done by mutableStateOf(0L)
+    var total by mutableStateOf(0L)
+    var speed by mutableStateOf(0.0)
+    var sending by mutableStateOf(false)
+    var request by mutableStateOf<Request?>(null)
+    var receivedApps by mutableStateOf(listOf<Pair<String, List<File>>>())
+
+    private val main = Handler(Looper.getMainLooper())
+    private val link = HotLink(app)
+    private val joiner = Joiner(app)
+    private val beacon = CodeBeacon(app)
+    private val finder = CodeFinder(app)
+    private var server: ServerSocket? = null
+    private var socket: Socket? = null
+    @Volatile private var session = 0
+    private var startedAt = 0L
+    private var lastUpdate = 0L
+
+    fun loadApps() {
+        if (apps.isNotEmpty()) return
+        thread { installedApps(getApplication()).let { main.post { apps = it } } }
+    }
+
+    fun addFiles(uris: List<Uri>) {
+        uris.mapNotNull { filePick(getApplication(), it) }.forEach { pick ->
+            if (files.none { it.id == pick.id }) files.add(pick)
+            if (pick.id !in selected) selected.add(pick.id)
+        }
+    }
+
+    fun toggle(id: String) {
+        if (!selected.remove(id)) selected.add(id)
+    }
+
+    fun chosen() = (apps + files).filter { it.id in selected }
+
+    fun home() {
+        stopAll()
+        screen = Screen.HOME
+    }
+
+    fun openPick() {
+        stopAll()
+        loadApps()
+        screen = Screen.PICK
+    }
+
+    fun openConnect() {
+        stopAll()
+        status = ""
+        screen = Screen.CONNECT
+    }
+
+    /* Receiving */
+
+    fun startReceiving() {
+        stopAll()
+        val mine = session
+        val t = Ticket.random()
+        val c = Ticket.randomCode()
+        ticket = null
+        code = c
+        status = "Starting Wi-Fi Direct"
+        screen = Screen.RECEIVE
+        link.start(t, onReady = {
+            if (mine != session) return@start
+            ticket = t
+            status = ""
+            bluetoothReady = runCatching { beacon.start(c, t) }.getOrDefault(false)
+            listen(t.token, mine)
+        }, onError = { fail(mine, it) })
+    }
+
+    private fun listen(token: String, mine: Int) = thread {
+        var inbox: Inbox? = null
+        try {
+            val s = ServerSocket(Protocol.PORT).also { server = it }
+            s.use {
+                while (mine == session) {
+                    val client = s.accept()
+                    socket = client
+                    val box = Inbox(getApplication()).also { inbox = it }
+                    var accepted = false
+                    try {
+                        client.use {
+                            Protocol.receive(client, token, { sender, list ->
+                                accepted = ask(sender, list, mine)
+                                if (accepted) begin(mine, false, "Receiving from $sender")
+                                accepted
+                            }, box::open, { d, all -> progress(mine, d, all) })
+                        }
+                    } catch (e: Exception) {
+                        box.discard()
+                        // A stray or declined connection must not end receiving.
+                        if (!accepted) continue
+                        throw e
+                    }
+                    val apps = box.finish()
+                    main.post {
+                        if (mine != session) return@post
+                        receivedApps = apps
+                        sending = false
+                        screen = Screen.DONE
+                        link.stop()
+                        beacon.stop()
+                    }
+                    break
+                }
+            }
+        } catch (e: Exception) {
+            inbox?.discard()
+            fail(mine, e.message ?: "Receiving failed")
+        }
+    }
+
+    private fun ask(sender: String, list: List<Header>, mine: Int): Boolean {
+        val answer = CompletableFuture<Boolean>()
+        val size = list.sumOf { it.size }
+        val names = list.map { if (it.group.isEmpty()) it.name else it.group.substringBefore('|') + " (app)" }.distinct()
+        val summary = names.take(5).joinToString("\n") + (if (names.size > 5) "\nand ${names.size - 5} more" else "") + "\n${sizeText(size)}"
+        main.post { if (mine == session) request = Request(sender, summary, answer) else answer.complete(false) }
+        return answer.get()
+    }
+
+    fun answer(yes: Boolean) {
+        request?.answer?.complete(yes)
+        request = null
+    }
+
+    /* Sending */
+
+    fun connectByCode(typed: String) {
+        status = "Looking for $typed over Bluetooth"
+        error = null
+        val mine = session
+        finder.find(typed, onTicket = { if (mine == session) connect(it) }, onError = { if (mine == session) { status = ""; error = it } })
+    }
+
+    fun connectByQr(text: String) {
+        val t = Ticket.decode(text) ?: run { error = "That is not a Flit code"; return }
+        connect(t)
+    }
+
+    private fun connect(t: Ticket) {
+        val mine = session
+        status = "Joining over Wi-Fi. Tap Connect if Android asks."
+        error = null
+        joiner.join(t, onJoined = { network -> send(network, t, mine) }, onError = { fail(mine, it) })
+    }
+
+    private fun send(network: Network, t: Ticket, mine: Int) = thread {
+        try {
+            val items = chosen().flatMap { it.parts() }
+            val s = open(network)
+            socket = s
+            main.post { if (mine == session) status = "Waiting for the receiver to accept" }
+            s.use {
+                var started = false
+                Protocol.send(s, t.token, Build.MODEL, items) { d, all ->
+                    if (!started) { started = true; begin(mine, true, "Sending") }
+                    progress(mine, d, all)
+                }
+            }
+            main.post {
+                if (mine != session) return@post
+                receivedApps = emptyList()
+                sending = true
+                screen = Screen.DONE
+                joiner.stop()
+            }
+        } catch (e: Exception) {
+            fail(mine, e.message ?: "Sending failed")
+        }
+    }
+
+    /** The receiver's address can take a moment to answer after joining. */
+    private fun open(network: Network): Socket {
+        var last: Exception? = null
+        repeat(10) {
+            try {
+                val s = network.socketFactory.createSocket()
+                s.connect(InetSocketAddress("192.168.49.1", Protocol.PORT), 3000)
+                return s
+            } catch (e: Exception) {
+                last = e
+                Thread.sleep(500)
+            }
+        }
+        throw last ?: IllegalStateException("No connection")
+    }
+
+    /* Shared */
+
+    private fun begin(mine: Int, isSending: Boolean, title: String) {
+        startedAt = SystemClock.elapsedRealtime()
+        lastUpdate = 0L
+        main.post {
+            if (mine != session) return@post
+            sending = isSending
+            status = title
+            done = 0L
+            total = 0L
+            speed = 0.0
+            screen = Screen.TRANSFER
+        }
+    }
+
+    private fun progress(mine: Int, d: Long, all: Long) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastUpdate < 100 && d < all) return
+        lastUpdate = now
+        val rate = d / 1_000_000.0 / maxOf(0.001, (now - startedAt) / 1000.0)
+        main.post {
+            if (mine != session) return@post
+            done = d
+            total = all
+            speed = rate
+        }
+    }
+
+    private fun fail(mine: Int, message: String) {
+        main.post {
+            if (mine != session) return@post
+            stopAll()
+            screen = Screen.HOME
+            error = message
+        }
+    }
+
+    private fun stopAll() {
+        session++
+        request?.answer?.complete(false)
+        request = null
+        error = null
+        ticket = null
+        finder.stop()
+        beacon.stop()
+        joiner.stop()
+        runCatching { socket?.close() }
+        runCatching { server?.close() }
+        socket = null
+        server = null
+        link.stop()
+    }
+
+    override fun onCleared() = stopAll()
+}
+
+fun sizeText(bytes: Long): String = when {
+    bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
+    bytes >= 1_000_000 -> "%.0f MB".format(bytes / 1e6)
+    else -> "${maxOf(1L, bytes / 1000)} KB"
+}
