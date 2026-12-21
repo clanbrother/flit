@@ -48,6 +48,25 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
 
     var screen by mutableStateOf(Screen.HOME)
     var apps by mutableStateOf(listOf<Pick>())
+    var photos by mutableStateOf(listOf<Media>())
+    var videos by mutableStateOf(listOf<Media>())
+    var received by mutableStateOf(listOf<Media>())
+    var viewing by mutableStateOf<Media?>(null)
+
+    fun loadGallery() = thread {
+        val context = getApplication<Application>()
+        val mine = runCatching {
+            loadMedia(context, video = false, receivedOnly = true) + loadMedia(context, video = true, receivedOnly = true)
+        }.getOrDefault(emptyList())
+        val allowed = canSeeMedia(context)
+        val p = if (allowed) runCatching { loadMedia(context, video = false) }.getOrDefault(emptyList()) else emptyList()
+        val v = if (allowed) runCatching { loadMedia(context, video = true) }.getOrDefault(emptyList()) else emptyList()
+        main.post {
+            received = mine
+            photos = p
+            videos = v
+        }
+    }
     val files = mutableStateListOf<Pick>()
     val selected = mutableStateListOf<String>()
     var ticket by mutableStateOf<Ticket?>(null)
@@ -60,6 +79,7 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
     var speed by mutableStateOf(0.0)
     var sending by mutableStateOf(false)
     var request by mutableStateOf<Request?>(null)
+    var justReceived by mutableStateOf(setOf<String>())
     var receivedApps by mutableStateOf(listOf<Pair<String, List<File>>>())
 
     private val main = Handler(Looper.getMainLooper())
@@ -89,16 +109,22 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
         if (!selected.remove(id)) selected.add(id)
     }
 
-    fun chosen() = (apps + files).filter { it.id in selected }
+    fun chosen(): List<Pick> {
+        val context = getApplication<Application>()
+        val media = (photos + videos).filter { it.id in selected }.map { it.pick(context) }
+        return (apps + media + files).filter { it.id in selected }.distinctBy { it.id }
+    }
 
     fun home() {
         stopAll()
         screen = Screen.HOME
+        loadGallery()
     }
 
     fun openPick() {
         stopAll()
         loadApps()
+        loadGallery()
         screen = Screen.PICK
     }
 
@@ -139,10 +165,10 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
                     val box = Inbox(getApplication()).also { inbox = it }
                     var accepted = false
                     var from = ""
-                    var received = listOf<Header>()
+                    var headers = listOf<Header>()
                     try {
                         client.use {
-                            received = Protocol.receive(client, token, { sender, list ->
+                            headers = Protocol.receive(client, token, { sender, list ->
                                 accepted = ask(sender, list, mine)
                                 from = sender
                                 if (accepted) begin(mine, false, "Receiving from $sender")
@@ -157,10 +183,12 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
                     }
                     val apps = box.finish()
                     main.post {
-                        remember(received, from, false)
+                        remember(headers, from, false)
                         if (mine != session) return@post
                         receivedApps = apps
                         sending = false
+                        justReceived = headers.filter { it.group.isEmpty() }.map { it.name }.toSet()
+                        loadGallery()
                         screen = Screen.DONE
                         link.stop()
                         beacon.stop()

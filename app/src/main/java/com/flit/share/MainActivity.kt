@@ -11,6 +11,21 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -52,6 +67,19 @@ private val Sun = Color(0xFFFFD23F)
 private val Ink = Color(0xFF16120F)
 private val Mist = Color(0xFFF1EEEB)
 
+private val Display = FontFamily(Font(R.font.bricolage_extrabold, FontWeight.ExtraBold))
+private val Body = FontFamily(Font(R.font.dmsans_medium, FontWeight.Normal), Font(R.font.dmsans_bold, FontWeight.Bold))
+
+private val FlitType = Typography().let { t ->
+    t.copy(
+        bodyLarge = t.bodyLarge.copy(fontFamily = Body),
+        bodyMedium = t.bodyMedium.copy(fontFamily = Body),
+        labelLarge = t.labelLarge.copy(fontFamily = Body),
+        titleSmall = t.titleSmall.copy(fontFamily = Body),
+        headlineSmall = t.headlineSmall.copy(fontFamily = Display),
+    )
+}
+
 private const val SWIFT =
     "M50 10C56 15 58 24 56 34C72 35 87 48 93 71C81 58 69 52 56 52C55 62 58 71 65 87L50 75L35 87C42 71 45 62 44 52C31 52 19 58 7 71C13 48 28 35 44 34C42 24 44 15 50 10Z"
 
@@ -61,7 +89,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContent { MaterialTheme { Root(model) } }
+        setContent { MaterialTheme(typography = FlitType) { Root(model) } }
     }
 }
 
@@ -75,18 +103,20 @@ private fun radioPermissions(): Array<String> = buildList {
     }
 }.toTypedArray()
 
-private fun allPermissions(): Array<String> = radioPermissions() + Manifest.permission.CAMERA
+private fun allPermissions(): Array<String> =
+    radioPermissions() + Manifest.permission.CAMERA + mediaPermissions()
 
 /** First run asks for a name and permissions. Later runs ask again only for what is missing. */
 @Composable
 private fun Root(m: FlitModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var editing by remember { mutableStateOf(false) }
-    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { m.loadGallery() }
     LaunchedEffect(Unit) {
-        val missing = allPermissions().any {
+        m.loadGallery()
+        val missing = (radioPermissions() + Manifest.permission.CAMERA).any {
             context.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
+        } || !canSeeMedia(context)
         if (m.deviceName.isNotEmpty() && missing) permissions.launch(allPermissions())
     }
     if (m.deviceName.isEmpty() || editing) {
@@ -122,7 +152,7 @@ private fun NameScreen(initial: String, onSave: (String) -> Unit) {
                     focusedTextColor = Ink, unfocusedTextColor = Ink,
                 ),
             )
-            Text("Flit then asks for nearby devices, Bluetooth and camera access.", color = Ink)
+            Text("Flit then asks for nearby devices, Bluetooth, camera, photos and videos.", color = Ink)
             Pill("Continue", Ink, Color.White, enabled = name.isNotBlank()) { onSave(name) }
             if (!context.packageManager.canRequestPackageInstalls()) {
                 TextButton({
@@ -183,6 +213,7 @@ private fun App(m: FlitModel, onRename: () -> Unit) {
             Screen.DONE -> Done(m)
         }
     }
+    m.viewing?.let { item -> Viewer(item) { m.viewing = null } }
     m.request?.let { r ->
         AlertDialog(
             onDismissRequest = {},
@@ -207,7 +238,7 @@ private fun Swift(size: Dp, color: Color, modifier: Modifier = Modifier) {
 
 @Composable
 private fun Title(text: String, color: Color = Ink) =
-    Text(text, color = color, fontSize = 40.sp, lineHeight = 44.sp, fontWeight = FontWeight.ExtraBold)
+    Text(text, color = color, fontSize = 40.sp, lineHeight = 44.sp, fontFamily = Display, fontWeight = FontWeight.ExtraBold)
 
 @Composable
 private fun Pill(text: String, fill: Color, ink: Color, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
@@ -216,7 +247,7 @@ private fun Pill(text: String, fill: Color, ink: Color, modifier: Modifier = Mod
         enabled = enabled,
         modifier = modifier.fillMaxWidth().height(60.dp),
         colors = ButtonDefaults.buttonColors(containerColor = fill, contentColor = ink),
-    ) { Text(text, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold) }
+    ) { Text(text, fontSize = 18.sp, fontFamily = Display, fontWeight = FontWeight.ExtraBold) }
 }
 
 @Composable
@@ -228,7 +259,7 @@ private fun Home(m: FlitModel, onRename: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Swift(40.dp, Ink)
-            Text("flit", color = Ink, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
+            Text("flit", color = Ink, fontSize = 34.sp, fontFamily = Display, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.weight(1f))
             TextButton(onRename) { Text(m.deviceName, color = Ink, fontWeight = FontWeight.Bold, maxLines = 1) }
         }
@@ -238,7 +269,7 @@ private fun Home(m: FlitModel, onRename: () -> Unit) {
         ) {
             Swift(150.dp, Tangerine, Modifier.align(Alignment.TopEnd))
             Column(Modifier.align(Alignment.BottomStart)) {
-                Text("Send", color = Color.White, fontSize = 72.sp, fontWeight = FontWeight.ExtraBold)
+                Text("Send", color = Color.White, fontSize = 72.sp, fontFamily = Display, fontWeight = FontWeight.ExtraBold)
                 Text("Files, photos, apps and games", color = Color.White)
             }
         }
@@ -246,8 +277,16 @@ private fun Home(m: FlitModel, onRename: () -> Unit) {
             Modifier.fillMaxWidth().height(132.dp).clip(RoundedCornerShape(6.dp, 32.dp, 32.dp, 32.dp))
                 .background(Cobalt).clickable { radios { m.startReceiving() } }.padding(22.dp),
             contentAlignment = Alignment.CenterStart,
-        ) { Text("Receive", color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.ExtraBold) }
+        ) { Text("Receive", color = Color.White, fontSize = 48.sp, fontFamily = Display, fontWeight = FontWeight.ExtraBold) }
         m.error?.let { Text(it, color = Ink, fontWeight = FontWeight.Bold) }
+        if (m.received.isNotEmpty()) {
+            Text("Received", color = Ink, fontSize = 22.sp, fontFamily = Display, fontWeight = FontWeight.ExtraBold)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(m.received.take(30), key = { it.id }) { item ->
+                    MediaTile(item, false, Modifier.size(96.dp)) { m.viewing = item }
+                }
+            }
+        }
         Recent(m.recent)
     }
 }
@@ -258,7 +297,7 @@ private fun Recent(records: List<Record>) {
         Modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp)).background(Color.White).padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Just flown", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+        Text("Just flown", color = Ink, fontSize = 22.sp, fontFamily = Display, fontWeight = FontWeight.ExtraBold)
         if (records.isEmpty()) Text("Nothing yet. Your transfers show up here.", color = Ink)
         records.forEach { r ->
             Column {
@@ -273,37 +312,169 @@ private fun Recent(records: List<Record>) {
 @Composable
 private fun PickScreen(m: FlitModel) {
     var tab by remember { mutableStateOf(0) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     val chooser = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { m.addFiles(it) }
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val access = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { m.loadGallery() }
+    val radios = withRadios()
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        BackButton(Ink, Color.White) { m.home() }
         Title("What's flying?")
-        TabRow(selectedTabIndex = tab) {
-            listOf("Apps", "Files").forEachIndexed { i, name ->
-                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(name, fontWeight = FontWeight.Bold) })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Apps", "Photos", "Videos", "Files").forEachIndexed { i, name ->
+                Box(
+                    Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(23.dp))
+                        .border(2.dp, Ink, RoundedCornerShape(23.dp))
+                        .background(if (tab == i) Ink else Color.White)
+                        .selectable(selected = tab == i) { tab = i },
+                    contentAlignment = Alignment.Center,
+                ) { Text(name, color = if (tab == i) Color.White else Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
             }
         }
-        if (tab == 1) Pill("Add photos, videos or files", Ink, Color.White) { chooser.launch(arrayOf("*/*")) }
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(if (tab == 0) m.apps else m.files, key = { it.id }) { pick ->
-                val on = pick.id in m.selected
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(if (on) Sun else Mist)
-                        .clickable { m.toggle(pick.id) }.padding(18.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(pick.title, color = Ink, fontWeight = FontWeight.Bold)
-                        Text(sizeText(pick.size), color = Ink, fontSize = 12.sp)
+        val needsAccess = (tab == 1 || tab == 2) && !canSeeMedia(context)
+        when {
+            needsAccess -> Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Allow access to see your photos and videos here.", color = Ink)
+                Pill("Allow access", Cobalt, Color.White) { access.launch(mediaPermissions()) }
+                TextButton({
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
+                    )
+                }) { Text("Nothing happens? Open settings", color = Cobalt) }
+            }
+            tab == 0 -> LazyVerticalGrid(
+                GridCells.Fixed(3), Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                gridItems(m.apps, key = { it.id }) { app -> AppTile(app, app.id in m.selected) { m.toggle(app.id) } }
+            }
+            tab == 1 || tab == 2 -> {
+                val list = if (tab == 1) m.photos else m.videos
+                if (list.isEmpty()) {
+                    Box(Modifier.weight(1f)) { Text(if (tab == 1) "No photos to show." else "No videos to show.", color = Ink) }
+                } else {
+                    LazyVerticalGrid(
+                        GridCells.Fixed(3), Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        gridItems(list, key = { it.id }) { item ->
+                            MediaTile(item, item.id in m.selected, Modifier.fillMaxWidth().aspectRatio(1f)) { m.toggle(item.id) }
+                        }
                     }
-                    if (on) Text("Added", color = Ink, fontWeight = FontWeight.Bold)
+                }
+            }
+            else -> Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("Browse files", Ink, Color.White) { chooser.launch(arrayOf("*/*")) }
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(m.files, key = { it.id }) { pick ->
+                        val on = pick.id in m.selected
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(if (on) Sun else Mist)
+                                .clickable { m.toggle(pick.id) }.padding(18.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(pick.title, color = Ink, fontWeight = FontWeight.Bold)
+                                Text(sizeText(pick.size), color = Ink, fontSize = 12.sp)
+                            }
+                            if (on) Check()
+                        }
+                    }
                 }
             }
         }
         val chosen = m.chosen()
-        val radios = withRadios()
         Pill(
-            if (chosen.isEmpty()) "Choose something" else "Send ${chosen.size}, ${sizeText(chosen.sumOf { it.size })}",
+            if (chosen.isEmpty()) "Choose something"
+            else "Send ${chosen.size} ${if (chosen.size == 1) "item" else "items"}, ${sizeText(chosen.sumOf { it.size })}",
             Tangerine, Ink, enabled = chosen.isNotEmpty(),
         ) { radios { m.openConnect() } }
+    }
+}
+
+@Composable
+private fun BackButton(fill: Color, ink: Color, onClick: () -> Unit) {
+    Box(
+        Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(fill)
+            .clickable(onClickLabel = "Back", onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Text("\u2190", color = ink, fontSize = 26.sp, fontWeight = FontWeight.Bold) }
+}
+
+@Composable
+private fun Check() {
+    Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).background(Ink), contentAlignment = Alignment.Center) {
+        Text("\u2713", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun AppTile(app: Pick, on: Boolean, onClick: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val icon by produceState<Bitmap?>(null, app.id) {
+        value = withContext(Dispatchers.IO) { appIcon(context, app.id.removePrefix("app:")) }
+    }
+    val shape = RoundedCornerShape(22.dp)
+    Box(
+        Modifier.clip(shape).background(if (on) Sun else Mist).border(3.dp, if (on) Ink else Mist, shape)
+            .selectable(selected = on, onClick = onClick).padding(10.dp),
+    ) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(56.dp)) { icon?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize()) } }
+            Text(app.title, color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sizeText(app.size), color = Ink, fontSize = 11.sp)
+        }
+        if (on) Box(Modifier.align(Alignment.TopEnd)) { Check() }
+    }
+}
+
+@Composable
+private fun MediaTile(item: Media, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val image by produceState<Bitmap?>(null, item.id) {
+        value = withContext(Dispatchers.IO) { thumbnail(context, item.uri, 320) }
+    }
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier.clip(shape).background(Mist).border(if (on) 4.dp else 0.dp, if (on) Tangerine else Color.Transparent, shape)
+            .clickable(onClickLabel = item.name, onClick = onClick),
+    ) {
+        image?.let { Image(it.asImageBitmap(), item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        if (item.video) {
+            Text(
+                "\u25B6 ${sizeText(item.size)}", color = Color.White, fontSize = 11.sp,
+                modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                    .clip(RoundedCornerShape(8.dp)).background(Ink).padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+        if (on) Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) { Check() }
+    }
+}
+
+/** Full-screen photo or video inside Flit. */
+@Composable
+private fun Viewer(item: Media, onClose: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    BackHandler(onBack = onClose)
+    Box(Modifier.fillMaxSize().background(Ink).safeDrawingPadding()) {
+        if (item.video) {
+            AndroidView(
+                factory = {
+                    VideoView(it).apply {
+                        val controls = MediaController(it)
+                        controls.setAnchorView(this)
+                        setMediaController(controls)
+                        setVideoURI(item.uri)
+                        setOnPreparedListener { start() }
+                    }
+                },
+                modifier = Modifier.align(Alignment.Center),
+            )
+        } else {
+            val image by produceState<Bitmap?>(null, item.id) {
+                value = withContext(Dispatchers.IO) { thumbnail(context, item.uri, 2048) }
+            }
+            image?.let { Image(it.asImageBitmap(), item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+        }
+        Box(Modifier.padding(16.dp)) { BackButton(Color.White, Ink, onClose) }
     }
 }
 
@@ -316,6 +487,7 @@ private fun Connect(m: FlitModel) {
         Modifier.fillMaxSize().padding(18.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        BackButton(Color.White, Ink) { m.openPick() }
         Title("Find the other phone", Color.White)
         if (!typing) {
             Pill("Scan QR", Tangerine, Ink) {
@@ -360,7 +532,7 @@ private fun Digits(value: String, fill: Color, ink: Color) {
             Box(
                 Modifier.weight(1f).height(76.dp).clip(RoundedCornerShape(20.dp)).background(fill),
                 contentAlignment = Alignment.Center,
-            ) { Text(d.toString(), color = ink, fontSize = 40.sp, fontWeight = FontWeight.ExtraBold) }
+            ) { Text(d.toString(), color = ink, fontSize = 40.sp, fontFamily = Display, fontWeight = FontWeight.ExtraBold) }
         }
     }
 }
@@ -381,6 +553,7 @@ private fun Receive(m: FlitModel) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        Box(Modifier.align(Alignment.Start)) { BackButton(Ink, Color.White) { m.home() } }
         Title("Land it here")
         val ticket = m.ticket
         if (ticket == null) {
@@ -407,7 +580,7 @@ private fun Transfer(m: FlitModel) {
     Column(Modifier.fillMaxSize().padding(22.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Title(m.status, Color.White)
         Swift(120.dp, Color.White, Modifier.align(Alignment.CenterHorizontally))
-        Text("%.1f".format(m.speed), color = Sun, fontSize = 96.sp, fontWeight = FontWeight.ExtraBold)
+        Text("%.1f".format(m.speed), color = Sun, fontSize = 96.sp, fontFamily = Display, fontWeight = FontWeight.ExtraBold)
         Text("MB per second", color = Color.White)
         LinearProgressIndicator(
             progress = { fraction },
@@ -428,7 +601,16 @@ private fun Done(m: FlitModel) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Title(if (m.sending) "Sent!" else "Landed!")
-        if (!m.sending) Text("Files are in Download/Flit.", color = Ink)
+        if (!m.sending) {
+            val arrived = m.received.filter { it.name in m.justReceived }
+            arrived.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { item -> MediaTile(item, false, Modifier.weight(1f).aspectRatio(1f)) { m.viewing = item } }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+            Text("Saved in Download/Flit.", color = Ink)
+        }
         m.receivedApps.forEach { (name, apks) ->
             Pill("Install $name", Ink, Color.White) {
                 runCatching { install(context, apks) }.onFailure {
