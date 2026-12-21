@@ -1,0 +1,13 @@
+# GitHub drops a cache that goes unused for 7 days. Losing it would change the test
+# signing key, and phones could no longer update over the installed app.
+name: Keep signing key
+on:
+  schedule:
+    - cron: "17 4 */3 * *"
+  workflow_dispatch:
+jobs:
+  touch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache/restore@v4
+        with: { path: keys, key: test-signing-key-v1, fail-on-cache-miss: true }

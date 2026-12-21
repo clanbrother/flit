@@ -53,6 +53,43 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
     var received by mutableStateOf(listOf<Media>())
     var viewing by mutableStateOf<Media?>(null)
 
+    var update by mutableStateOf<Update?>(null)
+    var updateProgress by mutableStateOf<Float?>(null)
+    private var lastCheck = 0L
+
+    /** Runs each time Flit comes to the front, at most once in ten minutes. */
+    fun checkUpdate() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastCheck != 0L && now - lastCheck < 10 * 60_000) return
+        lastCheck = now
+        thread {
+            val found = runCatching { findUpdate(getApplication()) }
+            // Offline or rate limited: try again next time.
+            main.post { found.onSuccess { update = it }.onFailure { lastCheck = 0L } }
+        }
+    }
+
+    fun installUpdate() {
+        val target = update ?: return
+        if (updateProgress != null) return
+        updateProgress = 0f
+        thread {
+            val context = getApplication<Application>()
+            runCatching {
+                val apk = download(context, target) { p -> main.post { updateProgress = p } }
+                main.post {
+                    updateProgress = null
+                    runCatching { install(context, listOf(apk)) }.onFailure { error = "Update failed: ${it.message}" }
+                }
+            }.onFailure {
+                main.post {
+                    updateProgress = null
+                    error = "Update failed: ${it.message}"
+                }
+            }
+        }
+    }
+
     fun loadGallery() = thread {
         val context = getApplication<Application>()
         val mine = runCatching {

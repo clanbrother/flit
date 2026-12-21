@@ -93,6 +93,11 @@ private const val SWIFT =
 class MainActivity : ComponentActivity() {
     private val model: FlitModel by viewModels()
 
+    override fun onResume() {
+        super.onResume()
+        model.checkUpdate()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -268,7 +273,17 @@ private fun Home(m: FlitModel, onRename: () -> Unit) {
             Swift(40.dp, Ink)
             Text("flit", color = Ink, fontSize = 34.sp, fontFamily = Display, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.weight(1f))
-            TextButton(onRename) { Text(m.deviceName, color = Ink, fontWeight = FontWeight.Bold, maxLines = 1) }
+            TextButton(onRename, Modifier.weight(1f, fill = false)) {
+                Text(m.deviceName, color = Ink, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (m.update != null) UpdateButton(m.updateProgress) { m.installUpdate() }
+        }
+        m.update?.let {
+            Text(
+                if (m.updateProgress == null) "Version ${it.version} is ready. Tap the arrow to update."
+                else "Downloading ${it.version}",
+                color = Ink, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+            )
         }
         Box(
             Modifier.fillMaxWidth().height(250.dp).clip(RoundedCornerShape(32.dp, 32.dp, 32.dp, 6.dp))
@@ -312,6 +327,27 @@ private fun Recent(records: List<Record>) {
                 val whenText = android.text.format.DateUtils.getRelativeTimeSpanString(r.time).toString()
                 Text("${if (r.sent) "Sent to" else "From"} ${r.peer}, $whenText", color = Ink, fontSize = 13.sp)
             }
+        }
+    }
+}
+
+/** Shown at the top right only when a newer build exists. */
+@Composable
+private fun UpdateButton(progress: Float?, onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).semantics { contentDescription = "Update Flit" }) {
+        Box(
+            Modifier.align(Alignment.Center).size(44.dp).clip(RoundedCornerShape(16.dp)).background(Ink)
+                .clickable(enabled = progress == null, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (progress == null) Text("\u2193", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            else CircularProgressIndicator(progress = { progress }, modifier = Modifier.size(24.dp), color = Sun, strokeWidth = 3.dp)
+        }
+        if (progress == null) {
+            Box(
+                Modifier.align(Alignment.TopEnd).size(14.dp).clip(RoundedCornerShape(7.dp)).background(Sun)
+                    .border(2.dp, Ink, RoundedCornerShape(7.dp)),
+            )
         }
     }
 }
