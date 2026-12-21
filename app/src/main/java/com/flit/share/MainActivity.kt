@@ -26,6 +26,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import com.google.zxing.qrcode.encoder.ByteMatrix
+import com.google.zxing.qrcode.encoder.Encoder
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,8 +65,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
@@ -537,13 +544,48 @@ private fun Digits(value: String, fill: Color, ink: Color) {
     }
 }
 
-private fun qrBitmap(text: String): Bitmap {
-    val size = 600
-    val bits = QRCodeWriter().encode(
-        text, BarcodeFormat.QR_CODE, size, size, mapOf(com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8"),
-    )
-    val pixels = IntArray(size * size) { if (bits[it % size, it / size]) 0xFF16120F.toInt() else -1 }
-    return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+private fun qrMatrix(text: String): ByteMatrix = Encoder.encode(
+    text, ErrorCorrectionLevel.Q, mapOf(EncodeHintType.CHARACTER_SET to "UTF-8"),
+).matrix
+
+/** A QR with dot modules, soft cobalt corners and the swift in the middle. */
+@Composable
+private fun CuteQr(text: String, modifier: Modifier = Modifier) {
+    val matrix = remember(text) { qrMatrix(text) }
+    Box(modifier.semantics { contentDescription = "Pairing QR code" }, contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val n = matrix.width
+            val m = size.width / n
+            fun eye(x: Int, y: Int) = (x < 7 && y < 7) || (x >= n - 7 && y < 7) || (x < 7 && y >= n - 7)
+            for (y in 0 until n) for (x in 0 until n) {
+                if (matrix.get(x, y).toInt() == 1 && !eye(x, y)) {
+                    drawCircle(Ink, m * 0.5f, Offset((x + 0.5f) * m, (y + 0.5f) * m))
+                }
+            }
+            for ((ex, ey) in listOf(0 to 0, n - 7 to 0, 0 to n - 7)) {
+                fun square(inset: Int, side: Int, radius: Float, color: Color) = drawRoundRect(
+                    color, Offset((ex + inset) * m, (ey + inset) * m),
+                    androidx.compose.ui.geometry.Size(side * m, side * m), CornerRadius(radius * m, radius * m),
+                )
+                square(0, 7, 2.2f, Cobalt)
+                square(1, 5, 1.4f, Color.White)
+                square(2, 3, 1f, Cobalt)
+            }
+        }
+        // The badge covers about a fifth of the width, well within level Q error correction.
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val badge = maxWidth * 0.22f
+            Box(
+                Modifier.size(badge).clip(RoundedCornerShape(badge * 0.3f)).background(Color.White),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(badge * 0.8f).clip(RoundedCornerShape(badge)).background(Tangerine),
+                    contentAlignment = Alignment.Center,
+                ) { Swift(badge * 0.6f, Color.White) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -560,9 +602,9 @@ private fun Receive(m: FlitModel) {
             Text(m.status, color = Ink, fontWeight = FontWeight.Bold)
             CircularProgressIndicator(color = Ink)
         } else {
-            val qr = remember(ticket) { qrBitmap(ticket.encode()).asImageBitmap() }
-            Box(Modifier.clip(RoundedCornerShape(32.dp)).background(Color.White).padding(16.dp)) {
-                Image(qr, "Pairing QR code", Modifier.size(250.dp))
+            val encoded = remember(ticket) { ticket.encode() }
+            Box(Modifier.clip(RoundedCornerShape(32.dp)).background(Color.White).padding(24.dp)) {
+                CuteQr(encoded, Modifier.size(246.dp))
             }
             if (m.bluetoothReady) {
                 Text("Sender scans this, or types the code", color = Ink, fontWeight = FontWeight.Bold)
