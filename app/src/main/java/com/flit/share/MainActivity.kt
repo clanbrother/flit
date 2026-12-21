@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContent { MaterialTheme { App(model) } }
+        setContent { MaterialTheme { Root(model) } }
     }
 }
 
@@ -74,6 +74,66 @@ private fun radioPermissions(): Array<String> = buildList {
         add(Manifest.permission.BLUETOOTH_CONNECT)
     }
 }.toTypedArray()
+
+private fun allPermissions(): Array<String> = radioPermissions() + Manifest.permission.CAMERA
+
+/** First run asks for a name and permissions. Later runs ask again only for what is missing. */
+@Composable
+private fun Root(m: FlitModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var editing by remember { mutableStateOf(false) }
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+    LaunchedEffect(Unit) {
+        val missing = allPermissions().any {
+            context.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (m.deviceName.isNotEmpty() && missing) permissions.launch(allPermissions())
+    }
+    if (m.deviceName.isEmpty() || editing) {
+        NameScreen(if (m.deviceName.isEmpty()) m.suggestedName else m.deviceName) { name ->
+            m.saveName(name)
+            editing = false
+            permissions.launch(allPermissions())
+        }
+    } else {
+        App(m) { editing = true }
+    }
+}
+
+@Composable
+private fun NameScreen(initial: String, onSave: (String) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var name by remember { mutableStateOf(initial.take(24)) }
+    Box(Modifier.fillMaxSize().background(Tangerine).safeDrawingPadding()) {
+        Column(
+            Modifier.fillMaxSize().padding(22.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Swift(72.dp, Ink)
+            Title("Name this phone")
+            Text("Other people see this name when you send them something.", color = Ink)
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(24) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = Color.White, unfocusedContainerColor = Color.White,
+                    focusedTextColor = Ink, unfocusedTextColor = Ink,
+                ),
+            )
+            Text("Flit then asks for nearby devices, Bluetooth and camera access.", color = Ink)
+            Pill("Continue", Ink, Color.White, enabled = name.isNotBlank()) { onSave(name) }
+            if (!context.packageManager.canRequestPackageInstalls()) {
+                TextButton({
+                    context.startActivity(
+                        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:${context.packageName}"))
+                    )
+                }) { Text("Also allow installing received apps (optional)", color = Ink, fontWeight = FontWeight.Bold) }
+            }
+        }
+    }
+}
 
 /** Asks for permissions, then for Wi-Fi and Bluetooth to be turned on, then continues. */
 @Composable
@@ -104,7 +164,7 @@ private fun withRadios(): (() -> Unit) -> Unit {
 }
 
 @Composable
-private fun App(m: FlitModel) {
+private fun App(m: FlitModel, onRename: () -> Unit) {
     BackHandler(enabled = m.screen != Screen.HOME) { m.home() }
     val background = when (m.screen) {
         Screen.PICK -> Color.White
@@ -115,7 +175,7 @@ private fun App(m: FlitModel) {
     }
     Box(Modifier.fillMaxSize().background(background).safeDrawingPadding()) {
         when (m.screen) {
-            Screen.HOME -> Home(m)
+            Screen.HOME -> Home(m, onRename)
             Screen.PICK -> PickScreen(m)
             Screen.CONNECT -> Connect(m)
             Screen.RECEIVE -> Receive(m)
@@ -160,12 +220,14 @@ private fun Pill(text: String, fill: Color, ink: Color, modifier: Modifier = Mod
 }
 
 @Composable
-private fun Home(m: FlitModel) {
+private fun Home(m: FlitModel, onRename: () -> Unit) {
     val radios = withRadios()
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Swift(40.dp, Ink)
             Text("flit", color = Ink, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.weight(1f))
+            TextButton(onRename) { Text(m.deviceName, color = Ink, fontWeight = FontWeight.Bold, maxLines = 1) }
         }
         Box(
             Modifier.fillMaxWidth().height(250.dp).clip(RoundedCornerShape(32.dp, 32.dp, 32.dp, 6.dp))
@@ -237,7 +299,8 @@ private fun Connect(m: FlitModel) {
             Pill("Scan QR", Tangerine, Ink) {
                 scanner.launch(
                     ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                        .setPrompt("Point at the receiver's QR").setBeepEnabled(false).setOrientationLocked(false)
+                        .setPrompt("Point at the receiver's QR").setBeepEnabled(false)
+                        .setCaptureActivity(ScanActivity::class.java).setOrientationLocked(true)
                 )
             }
             Pill("Can't scan? Enter code", Sun, Ink) { typing = true }

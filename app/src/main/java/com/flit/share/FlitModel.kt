@@ -1,12 +1,14 @@
 package com.flit.share
 
 import android.app.Application
+import android.content.Context
 import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +26,18 @@ enum class Screen { HOME, PICK, CONNECT, RECEIVE, TRANSFER, DONE }
 class Request(val sender: String, val summary: String, val answer: CompletableFuture<Boolean>)
 
 class FlitModel(app: Application) : AndroidViewModel(app) {
+    private val prefs = app.getSharedPreferences("flit", Context.MODE_PRIVATE)
+    /** The name other phones see. Empty until the first-run screen is finished. */
+    var deviceName by mutableStateOf(prefs.getString("name", "") ?: "")
+        private set
+    val suggestedName: String =
+        Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
+
+    fun saveName(name: String) {
+        deviceName = name.trim().take(24)
+        prefs.edit().putString("name", deviceName).apply()
+    }
+
     var screen by mutableStateOf(Screen.HOME)
     var apps by mutableStateOf(listOf<Pick>())
     val files = mutableStateListOf<Pick>()
@@ -191,7 +205,7 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
             main.post { if (mine == session) status = "Waiting for the receiver to accept" }
             s.use {
                 var started = false
-                Protocol.send(s, t.token, Build.MODEL, items) { d, all ->
+                Protocol.send(s, t.token, deviceName, items) { d, all ->
                     if (!started) { started = true; begin(mine, true, "Sending") }
                     progress(mine, d, all)
                 }
