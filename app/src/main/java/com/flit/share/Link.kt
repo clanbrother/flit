@@ -21,13 +21,13 @@ private val SERVICE: UUID = UUID.fromString("7a1f0c3e-52b4-4f0e-9d0b-f117f117f11
 private val CREDENTIALS: UUID = UUID.fromString("7a1f0c3f-52b4-4f0e-9d0b-f117f117f117")
 
 /** What the sender needs to reach the receiver. Carried by the QR code, or read over Bluetooth. */
-data class Ticket(val ssid: String, val pass: String, val token: String) {
-    fun encode() = "flit1\n$ssid\n$pass\n$token"
+data class Ticket(val ssid: String, val pass: String, val token: String, val name: String = "") {
+    fun encode() = "flit1\n$ssid\n$pass\n$token\n$name"
 
     companion object {
         fun decode(text: String): Ticket? {
             val p = text.split("\n")
-            return if (p.size == 4 && p[0] == "flit1") Ticket(p[1], p[2], p[3]) else null
+            return if (p.size in 4..5 && p[0] == "flit1") Ticket(p[1], p[2], p[3], p.getOrElse(4) { "" }) else null
         }
 
         fun random(): Ticket {

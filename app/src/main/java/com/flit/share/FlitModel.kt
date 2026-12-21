@@ -38,6 +38,14 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putString("name", deviceName).apply()
     }
 
+    private val history = History(app)
+    var recent by mutableStateOf(history.load())
+        private set
+
+    private fun remember(files: List<Header>, peer: String, sent: Boolean) {
+        recent = history.add(Record(recordTitle(files), peer, sent, System.currentTimeMillis()))
+    }
+
     var screen by mutableStateOf(Screen.HOME)
     var apps by mutableStateOf(listOf<Pick>())
     val files = mutableStateListOf<Pick>()
@@ -105,7 +113,7 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
     fun startReceiving() {
         stopAll()
         val mine = session
-        val t = Ticket.random()
+        val t = Ticket.random().copy(name = deviceName)
         val c = Ticket.randomCode()
         ticket = null
         code = c
@@ -130,10 +138,13 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
                     socket = client
                     val box = Inbox(getApplication()).also { inbox = it }
                     var accepted = false
+                    var from = ""
+                    var received = listOf<Header>()
                     try {
                         client.use {
-                            Protocol.receive(client, token, { sender, list ->
+                            received = Protocol.receive(client, token, { sender, list ->
                                 accepted = ask(sender, list, mine)
+                                from = sender
                                 if (accepted) begin(mine, false, "Receiving from $sender")
                                 accepted
                             }, box::open, { d, all -> progress(mine, d, all) })
@@ -146,6 +157,7 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
                     }
                     val apps = box.finish()
                     main.post {
+                        remember(received, from, false)
                         if (mine != session) return@post
                         receivedApps = apps
                         sending = false
@@ -211,6 +223,7 @@ class FlitModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             main.post {
+                remember(items.map { it.header }, t.name.ifEmpty { "another phone" }, true)
                 if (mine != session) return@post
                 receivedApps = emptyList()
                 sending = true

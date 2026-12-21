@@ -222,7 +222,10 @@ private fun Pill(text: String, fill: Color, ink: Color, modifier: Modifier = Mod
 @Composable
 private fun Home(m: FlitModel, onRename: () -> Unit) {
     val radios = withRadios()
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Swift(40.dp, Ink)
             Text("flit", color = Ink, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
@@ -245,6 +248,25 @@ private fun Home(m: FlitModel, onRename: () -> Unit) {
             contentAlignment = Alignment.CenterStart,
         ) { Text("Receive", color = Color.White, fontSize = 48.sp, fontWeight = FontWeight.ExtraBold) }
         m.error?.let { Text(it, color = Ink, fontWeight = FontWeight.Bold) }
+        Recent(m.recent)
+    }
+}
+
+@Composable
+private fun Recent(records: List<Record>) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp)).background(Color.White).padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("Just flown", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+        if (records.isEmpty()) Text("Nothing yet. Your transfers show up here.", color = Ink)
+        records.forEach { r ->
+            Column {
+                Text(r.title, color = Ink, fontWeight = FontWeight.Bold, maxLines = 1)
+                val whenText = android.text.format.DateUtils.getRelativeTimeSpanString(r.time).toString()
+                Text("${if (r.sent) "Sent to" else "From"} ${r.peer}, $whenText", color = Ink, fontSize = 13.sp)
+            }
+        }
     }
 }
 
@@ -345,7 +367,9 @@ private fun Digits(value: String, fill: Color, ink: Color) {
 
 private fun qrBitmap(text: String): Bitmap {
     val size = 600
-    val bits = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
+    val bits = QRCodeWriter().encode(
+        text, BarcodeFormat.QR_CODE, size, size, mapOf(com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8"),
+    )
     val pixels = IntArray(size * size) { if (bits[it % size, it / size]) 0xFF16120F.toInt() else -1 }
     return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
 }
